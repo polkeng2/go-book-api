@@ -1,0 +1,6 @@
+# Secretos y copias de datos: fuera de la imagen
+docker-compose.yml
+.env
+*.pem
+backups/
+.git

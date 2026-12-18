@@ -1,0 +1,19 @@
+# Postgres local desechable con la copia de producción. Sin secretos. Ver docs/LOCAL.md.
+name: go-book-api-dev
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: books
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - ./devdb:/docker-entrypoint-initdb.d:ro
+      - ./backups:/backups:ro
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "books"]
+      interval: 1s
+      retries: 30

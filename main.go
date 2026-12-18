@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,20 @@ import (
 	"github.com/gorilla/mux"
 	_ "github.com/lib/pq"
 )
+
+// Columnas de un Llibre (sin id), en el mismo orden que Book.fields().
+const (
+	bookColumns = "titol, autor, prestatge, posicio, habitacio, tipus, editorial, idioma, notes"
+	bookValues  = "$1, $2, $3, $4, $5, $6, $7, $8, $9"
+	selectBooks = "SELECT id, " + bookColumns + " FROM books"
+	insertBook  = "INSERT INTO books (" + bookColumns + ") VALUES (" + bookValues + ")"
+)
+
+func scanBook(row interface{ Scan(...any) error }) (Book, error) {
+	book := Book{}
+	err := row.Scan(append([]any{&book.ID}, book.fields()...)...)
+	return book, err
+}
 
 func main() {
 	db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
@@ -31,6 +46,10 @@ func main() {
 	
 	importAndParseDB(db)
 
+	log.Fatal(http.ListenAndServe(":"+os.Getenv("PORT"), newHandler(db)))
+}
+
+func newHandler(db *sql.DB) http.Handler {
 	router := mux.NewRouter()
 
 	router.HandleFunc("/", returnHelloWorld()).Methods("GET")
@@ -41,9 +60,7 @@ func main() {
 	router.HandleFunc("/books/{id}", updateBook(db)).Methods("PUT") 
 	router.HandleFunc("/login", handleLogin()).Methods("POST")
 
-	enhancedRouter := enableCORS(handleMiddleware(router))
-
-	log.Fatal(http.ListenAndServe(":" + os.Getenv("PORT"), enhancedRouter))
+	return enableCORS(handleMiddleware(router))
 }
 
 func enableCORS(next http.Handler) http.Handler {
@@ -107,8 +124,7 @@ func returnHelloWorld() http.HandlerFunc {
 
 func getFirstBook(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		book := Book{}
-		err := db.QueryRow("SELECT * FROM books LIMIT 1").Scan(&book.ID, &book.Titol, &book.Autor, &book.Prestatge, &book.Posicio, &book.Habitacio, &book.Tipus, &book.Editorial, &book.Idioma, &book.Notes)
+		book, err := scanBook(db.QueryRow(selectBooks + " LIMIT 1"))
 		if err != nil {
 			http.Error(w, http.StatusText(500), 500)
 			return
@@ -121,7 +137,7 @@ func getFirstBook(db *sql.DB) http.HandlerFunc {
 
 func getBooks(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := db.Query("SELECT * FROM books")
+		rows, err := db.Query(selectBooks + " ORDER BY id")
 		if err != nil {
 			http.Error(w, http.StatusText(500), 500)
 			return
@@ -130,8 +146,7 @@ func getBooks(db *sql.DB) http.HandlerFunc {
 
 		books := make([]Book, 0)
 		for rows.Next() {
-			book := Book{}
-			err := rows.Scan(&book.ID, &book.Titol, &book.Autor, &book.Prestatge, &book.Posicio, &book.Habitacio, &book.Tipus, &book.Editorial, &book.Idioma, &book.Notes)
+			book, err := scanBook(rows)
 			if err != nil {
 				http.Error(w, http.StatusText(500), 500)
 				return
@@ -156,13 +171,13 @@ func createBook(db *sql.DB) http.HandlerFunc {
 		}
 		book := Book{}
 		err := json.NewDecoder(r.Body).Decode(&book)
-		fmt.Println(book)
 		if err != nil {
 			http.Error(w, http.StatusText(400), 400)
 			return
 		}
+		book.trim()
 
-		_, err = db.Exec("INSERT INTO books (titol, autor, prestatge, posicio, habitacio, tipus, editorial, idioma, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", book.Titol, book.Autor, book.Prestatge, book.Posicio, book.Habitacio, book.Tipus, book.Editorial, book.Idioma, book.Notes)
+		book, err = scanBook(db.QueryRow(insertBook+" RETURNING id, "+bookColumns, book.fields()...))
 		if err != nil {
 			http.Error(w, http.StatusText(500), 500)
 			return
@@ -182,30 +197,37 @@ func updateBook(db *sql.DB) http.HandlerFunc {
 			http.Error(w, http.StatusText(400), 400)
 			return
 		}
+		book.trim()
 
-		//TODO: check id always starts at 1
-		_, err = db.Exec("UPDATE books SET titol = $1, autor = $2, prestatge = $3, posicio = $4, habitacio = $5, tipus = $6, editorial = $7, idioma = $8, notes = $9 WHERE id = $10", book.Titol, book.Autor, book.Prestatge, book.Posicio, book.Habitacio, book.Tipus, book.Editorial, book.Idioma, book.Notes, id)
+		book, err = scanBook(db.QueryRow("UPDATE books SET ("+bookColumns+") = ("+bookValues+") WHERE id = $10 RETURNING id, "+bookColumns, append(book.fields(), id)...))
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, http.StatusText(404), 404)
+			return
+		}
 		if err != nil {
 			http.Error(w, http.StatusText(500), 500)
 			return
 		}
 
 		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(book)
 	}
 }
 
 func deleteBook(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {		
 		id := mux.Vars(r)["id"]
-		_, err := db.Exec("DELETE FROM books WHERE id = $1", id)
+		res, err := db.Exec("DELETE FROM books WHERE id = $1", id)
 		if err != nil {
 			http.Error(w, http.StatusText(500), 500)
 			return
 		}
 
-		_, err = db.Exec("SELECT setval('books_id_seq', (SELECT MAX(id) FROM books))")
-		if err != nil {
+		if n, err := res.RowsAffected(); err != nil {
 			http.Error(w, http.StatusText(500), 500)
+			return
+		} else if n == 0 {
+			http.Error(w, http.StatusText(404), 404)
 			return
 		}
 
@@ -250,7 +272,7 @@ func importAndParseDB(db *sql.DB) {
 			record[8] = strings.Title(record[8])
 		}
 		
-		_, dbErr := db.Exec("INSERT INTO books (titol, autor, prestatge, posicio, habitacio, tipus, editorial, idioma, notes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)", record[0], record[1], record[2], record[3], record[4], record[5], record[6], record[7], record[8])
+		_, dbErr := db.Exec(insertBook, record[0], record[1], record[2], record[3], record[4], record[5], record[6], record[7], record[8])
 		if dbErr != nil {
 			log.Fatal(dbErr)
 		}

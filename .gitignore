@@ -19,3 +19,5 @@ docker-compose.yml
 
 cert.pem
 key.pem
+# local data backups
+backups/

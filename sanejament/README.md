@@ -16,10 +16,18 @@ python -m unittest discover -s sanejament
 
 ## 2. Copiar a la VPS
 
-Los tres archivos, a la carpeta donde está el `docker-compose.yml` de producción:
-`backups/sanejament.sql`, `sanejament/verificar.sql` y `biblioteca.csv`. Por ejemplo, con `scp`.
+Estos archivos, a la carpeta donde está el `docker-compose.yml` de producción:
+`backups/sanejament.sql`, `sanejament/verificar.sql`, `sanejament/aplicar.sh` y `biblioteca.csv`. Por ejemplo, con `scp`.
 
 ## 3. Aplicar (en la VPS, desde esa carpeta)
+
+Todo de una vez (para la API, copia, aplica, verifica y la arranca):
+
+```bash
+bash aplicar.sh
+```
+
+### O paso a paso
 
 Los comandos leen usuario y base de datos de las variables del contenedor. No escribas credenciales.
 Para la API mientras dure, para que nadie edite:
@@ -60,7 +68,7 @@ docker compose start go-app
 Restaura el dump (se pierde lo editado después de hacerlo). Para la API y define `DB` como en el paso 3; al terminar, arráncala:
 
 ```bash
-docker exec -i "$DB" sh -c 'pg_restore --clean --if-exists --single-transaction -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"' < abans-sanejar.dump
+docker exec -i "$DB" sh -c 'pg_restore --clean --if-exists --single-transaction -U "${POSTGRES_USER:-postgres}" -d "$POSTGRES_DB"' < abans-sanejar.dump   # o el .dump con fecha que creó aplicar.sh
 ```
 
 ## 4. Excel nuevo (tras verificar)
